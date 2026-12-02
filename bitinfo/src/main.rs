@@ -1,4 +1,4 @@
-use clap::{Arg, App, AppSettings};
+use clap::{Arg, ArgAction, Command};
 use parse_int::parse;
 use std::mem::size_of_val;
 use std::env;
@@ -6,8 +6,6 @@ use std::path::{PathBuf};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
-use bitvec::prelude::*;
-use std::iter::repeat;
 use log::{info, trace, warn};
 use std::fmt;
 use glob::glob;
@@ -125,9 +123,8 @@ struct InflatedRegisterMask {
    description: Option<String>,
    print_format: PrintPreference,
 
-   bitmask: BitVec,
+   value_mask: u32,
    base_offset: u32,
-   width: u32,
 
    patterns: HashMap<u32, String>,
 }
@@ -136,19 +133,17 @@ impl InflatedRegisterMask {
       let width = match rm.width {
          Some(w) => w,
          None => match rm.end {
-            Some(end) => end - rm.start,
+            Some(end) => end.checked_sub(rm.start)?,
             // if there is neither an end nor a width, assume the field is one bit wide
             None => 1,
          }
       };
 
-      // reconstruct the actual mask from the description
-      // local bit ordering
-      let mut mask = bitvec![Local;];
-      // leading 0s
-      mask.extend(repeat(false).take(rm.start as usize));
-      // add the 1s
-      mask.extend(repeat(true).take(width as usize));
+      if width == 0 || rm.start.checked_add(width)? > u32::BITS {
+         warn!("Skipping field with an invalid bit range: {}", name);
+         return None;
+      }
+      let value_mask = u32::MAX >> (u32::BITS - width);
 
       // reformat the descriptive patterns
       let mut pattern_map: HashMap<u32, String> = HashMap::new();
@@ -172,17 +167,13 @@ impl InflatedRegisterMask {
          name: name.to_string(),
          description: rm.description.clone(),
          print_format: print_pref,
-         bitmask: mask,
+         value_mask,
          base_offset: rm.start,
-         width: width,
          patterns: pattern_map,
       })
    }
    fn format_value(self, val: u32) -> RegisterDescription {
-      // shift down user value so we can use it more directly
-      // TODO don't lock to u32
-      let extracted_mask: u32 = self.bitmask[..].load::<u32>();
-      let val_masked = (val & extracted_mask) >> self.base_offset;
+      let val_masked = (val >> self.base_offset) & self.value_mask;
 
       let decoded_value = match self.patterns.get(&val_masked) {
          Some(v) => {
@@ -219,34 +210,33 @@ bitinfo STM32F427.USART1.0x4501
 
 fn main() {
    env_logger::init();
-   let app = App::new(ARG_INFO_STRING)
-      .setting(AppSettings::TrailingVarArg)
-      .arg(Arg::with_name(ARG_BITS)
+   let app = Command::new("bitinfo")
+      .about(ARG_INFO_STRING)
+      .arg(Arg::new(ARG_BITS)
            .long("bits")
            .help("Print which i'th bits are set for numbers with no other available formatters")
            .required(false)
-           .takes_value(false))
-      .arg(Arg::with_name(ARG_CONFIG_PATH)
+           .action(ArgAction::SetTrue))
+      .arg(Arg::new(ARG_CONFIG_PATH)
            .long("configs")
            .help("A directory to load configuration files from (in addition to the normal search pattern)")
-           .required(false)
-           .takes_value(true))
-      .arg(Arg::with_name("inputs")
-           .multiple(true)
+           .required(false))
+      .arg(Arg::new("inputs")
+           .num_args(1..)
+           .trailing_var_arg(true)
            .help("Values to display and format")
-           .takes_value(true)
           );
    let options = app.get_matches();
 
    trace!("{:#?}", options);
 
    // get the normal args
-   let print_each_bit = options.is_present(ARG_BITS);
+   let print_each_bit = options.get_flag(ARG_BITS);
 
    // check to see if there are any trailing args and get them
    let to_decode: Vec<&str>;
-   if let Some(td) = options.values_of("inputs") {
-      to_decode = td.collect();
+   if let Some(td) = options.get_many::<String>("inputs") {
+      to_decode = td.map(String::as_str).collect();
    }
    else {
       return ();
@@ -254,7 +244,7 @@ fn main() {
 
    // begin loading all .bitinfo files in PWD
    let mut configs = load_configs();
-   if let Some(config_dir) = options.value_of(ARG_CONFIG_PATH) {
+   if let Some(config_dir) = options.get_one::<String>(ARG_CONFIG_PATH) {
        // if user passed a dir to search, add that too
        let path = PathBuf::from(config_dir);
        if let Some(p) = &path.to_str() {
