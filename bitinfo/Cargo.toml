@@ -15,12 +15,11 @@ keywords = ["register", "cli", "decode"]
 circle-ci = { repository = "https://github.com/borgel/bitinfo", branch = "master" }
 
 [dependencies]
-clap = "2.33.0"
+clap = "4.6"
 parse_int = "0.4.0"
 serde = { version = "1.0", features = ["derive"] }
-serde_yaml = "0.8"
-bitvec = "0.17.4"
+serde_yaml = { package = "yaml_serde", version = "0.10" }
 log = "0.4.11"
-env_logger = "0.7.1"
+env_logger = "0.11"
 prettytable-rs = "^0.10"
 glob = "0.3.0"
